@@ -229,4 +229,91 @@ def check_show(s, num, show):
     'token' (401), 'connection', 'blocked' (403)."""
     label, body = show["label"], show["body"]
     watch = rows_for(num)
-    title = f"{num}. {label}\n   Watching rows: {',
+    title = f"{num}. {label}\n   Watching rows: {', '.join(watch)}"
+
+    try:
+        r = fetch_layout(s, body)
+    except Exception as e:
+        print(f"{label}: connection error: {e}")
+        return f"{title}\n   ❌ connection error", None, "connection"
+
+    if r.status_code == 401:
+        return f"{title}\n   🔑 needs guest token", None, "token"
+    if r.status_code == 403:
+        print(f"{label}: HTTP 403 blocked")
+        return f"{title}\n   🚫 blocked by District (403)", None, "blocked"
+
+    if r.status_code != 200:
+        # Sold out / closed / not available (e.g. 412 NO_SEATS_PROV): skip quietly
+        reason = f"HTTP {r.status_code}"
+        try:
+            j = r.json()
+            reason = j.get("mCode") or j.get("error") or reason
+        except Exception:
+            pass
+        print(f"{label}: not available ({reason}) – skipped")
+        return f"{title}\n   ⏸️ not available ({reason}) – skipped", None, None
+
+    try:
+        rows, name, when = parse(r.json(), body, label)
+    except Exception:
+        print(f"{label}: no seat map in reply – skipped")
+        return f"{title}\n   ⏸️ no seat map in reply – skipped", None, None
+
+    lines, found = [], {}
+    for row in watch:
+        info = rows.get(row)
+        if not info:
+            lines.append(f"   Row {row}: not on seat map")
+            continue
+        avail = info["available"]
+        lines.append(f"   Row {row}: {len(avail)} available")
+        if len(avail) >= MIN_SEATS:
+            found[row] = avail
+
+    header = f"{name}" + (f" | {when}" if when else "")
+    status_text = (f"{num}. {header}\n   Watching rows: {', '.join(watch)}\n"
+                   + "\n".join(lines))
+    print(status_text)
+
+    alert = None
+    if found:
+        detail = "\n".join(f"Row {r}: seats {', '.join(seats)}" for r, seats in found.items())
+        alert = f"🎟️ Seats OPEN in your rows!\n{header}\n{detail}\n\nBook: {book_link(body)}"
+    return status_text, alert, None
+
+
+def main():
+    status = read_commands()   # applies /rows and /token before checking
+    s = make_session()
+
+    status_parts, problems = [], []
+
+    # Seat checks: each theater with its own rows
+    for num, show in enumerate(SHOWS, 1):
+        status_text, alert, problem = check_show(s, num, show)
+        status_parts.append(status_text)
+        if alert:
+            send(alert)
+        if problem:
+            problems.append((num, problem))
+
+    # Notify only for token / connection / blocked problems
+    if any(p == "token" for _, p in problems):
+        send("🔑 District needs a guest token. Send: /token VALUE\n"
+             "(PC Chrome → F12 → Application → Cookies → www.district.in → x-guest-token)")
+    conn = [str(n) for n, p in problems if p == "connection"]
+    if conn:
+        send(f"⚠️ Connection error for theater {', '.join(conn)}. Will retry next time.")
+    blocked = [str(n) for n, p in problems if p == "blocked"]
+    if blocked:
+        send(f"🚫 District blocked the check for theater {', '.join(blocked)} (403). "
+             f"Will retry next time.")
+
+    if status:
+        send(f"✅ Seat checker is running ({time.strftime('%d-%m %H:%M')})\n\n"
+             + "\n\n".join(status_parts))
+
+
+if __name__ == "__main__":
+    main()
