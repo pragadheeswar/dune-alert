@@ -3,6 +3,7 @@ import re
 import json
 import time
 import pathlib
+import datetime
 import requests
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -10,41 +11,28 @@ CHAT_ID = str(os.environ["TELEGRAM_CHAT_ID"])
 TG = f"https://api.telegram.org/bot{TOKEN}"
 
 # ===== Your settings =====
-DEFAULT_ROWS = ["A", "B", "C", "D", "E", "F", "G"]  # used unless changed with /rows
+DEFAULT_ROWS = ["B", "C"]   # used unless changed with /rows
 MIN_SEATS = 1                                        # seats needed in one row to alert
 
 # Seat checks (need guest token). Theater number = position in this list (1, 2, ...)
 SHOWS = [
     {
-        "label": "PVR Palazzo, Nexus Vijaya Mall (IMAX 2D)",
+        "label": "Vetri E-Square, Thanjavur - Irandu Vaanam 6:40 PM",
+        "starts": "2026-12-25T18:40:00+05:30",   # checking stops after this time
         "body": {
-            "cinemaId": 1022274,
-            "sessionId": "41457",
-            "providerId": 1707,
+            "cinemaId": 1041242,
+            "sessionId": "35219__1798204200__1__8499",
+            "providerId": 1920,
             "screenOnTop": True,
             "freeSeating": False,
-            "screenFormat": "IMAX 2D",
-            "moviecode": "OBEXKD",
+            "screenFormat": "2D",
+            "moviecode": "OBE0W6",
             "config": {"socialDistancing": 1},
-            "contentId": "207332",
-            "cityKey": "chennai",
-            "sessionDate": "2026-12-16",
+            "contentId": "212263",
+            "cityKey": "thanjavur",
+            "sessionDate": "2026-12-25",
             "fetchSessions": True,
-            "movieFormatCode": "6qgsw71c3s",
-        },
-    },
-    {
-        "label": "Theater 2 (IMAX 2D)",   # change to the real theater name if you like
-        "body": {
-            "cinemaId": 1020779,
-            "sessionId": "69746",
-            "providerId": 2624,
-            "screenOnTop": True,
-            "freeSeating": False,
-            "screenFormat": "IMAX 2D",
-            "moviecode": "OBEXKD",
-            "config": {"socialDistancing": 1},
-            "contentId": "207332",
+            "movieFormatCode": "g81l158ah9n",
         },
     },
 ]
@@ -52,11 +40,11 @@ SHOWS = [
 
 HERE = pathlib.Path(__file__).parent
 GUEST_FILE = HERE / "guest_token.txt"   # saved by /token (only if District asks)
-ROWS_FILE = HERE / "rows.json"          # saved by /rows
+ROWS_FILE = HERE / "rows_vetri.json"    # saved by /rows (new file, so old theater rows are ignored)
 
 SEAT_API = ("https://www.district.in/gw/consumer/movies/v1/select-seat"
             "?version=3&site_id=1&channel=mweb&child_site_id=1&platform=district")
-MOVIE_PAGE = "https://www.district.in/movies/dune-part-three-movie-tickets-in-chennai-MV207332"
+MOVIE_PAGE = "https://www.district.in/movies/irandu-vaanam-movie-tickets-in-thanjavur-MV212263"
 USER_AGENT = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 
@@ -178,6 +166,7 @@ def make_session():
     guest = get_guest_token()
     if guest:
         s.cookies.set("x-guest-token", guest, domain="www.district.in")
+        s.headers["x-guest-token"] = guest   # District reads the token from this header
     return s
 
 
@@ -199,7 +188,7 @@ def parse(data, body, label):
     rows = {}
     for area in data["seatLayout"]["colAreas"]["objArea"]:
         for row in area.get("objRow", []):
-            rid = (row.get("PhyRowId") or "").upper()
+            rid = (row.get("PhyRowId") or "").strip().rstrip("-").upper()   # "B " -> "B"
             if not rid:
                 continue
             info = rows.setdefault(rid, {"available": [], "taken": 0})
@@ -230,6 +219,11 @@ def check_show(s, num, show):
     label, body = show["label"], show["body"]
     watch = rows_for(num)
     title = f"{num}. {label}\n   Watching rows: {', '.join(watch)}"
+
+    starts = datetime.datetime.fromisoformat(show["starts"])
+    if datetime.datetime.now(datetime.timezone.utc) >= starts:
+        print(f"{label}: show already started - not checking")
+        return f"{title}\n   ⏹️ show already started", None, None
 
     try:
         r = fetch_layout(s, body)
@@ -301,7 +295,8 @@ def main():
     # Notify only for token / connection / blocked problems
     if any(p == "token" for _, p in problems):
         send("🔑 District needs a guest token. Send: /token VALUE\n"
-             "(PC Chrome → F12 → Application → Cookies → www.district.in → x-guest-token)")
+             "(PC Chrome → open the seat map → F12 → Network → select-seat → "
+             "Request Headers → x-guest-token)")
     conn = [str(n) for n, p in problems if p == "connection"]
     if conn:
         send(f"⚠️ Connection error for theater {', '.join(conn)}. Will retry next time.")
